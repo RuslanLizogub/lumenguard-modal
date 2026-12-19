@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -16,31 +17,121 @@ from .logic import (
     save_state,
 )
 
+_BOT_TOKEN_PATH_RE = re.compile(r"/bot[^/\s]+/")
+_MAX_RETRY_AFTER_SECONDS = 5.0
 
-def send_telegram_message(bot_token: str, chat_id: str, text: str) -> bool:
-    """Send message to Telegram channel/chat."""
+
+def _sanitize_error_text(text: str, bot_token: str) -> str:
+    """Remove bot token from error messages before logging."""
+    sanitized = _BOT_TOKEN_PATH_RE.sub("/bot[REDACTED]/", text)
+    if bot_token:
+        sanitized = sanitized.replace(bot_token, "[REDACTED]")
+    return sanitized
+
+
+def _parse_retry_after(response: httpx.Response, default_delay: float) -> float:
+    """Extract Retry-After delay (capped) from a 429 response."""
+    raw_header = response.headers.get("Retry-After")
+    if raw_header:
+        try:
+            return min(_MAX_RETRY_AFTER_SECONDS, max(0.0, float(raw_header)))
+        except ValueError:
+            pass
+    try:
+        payload = response.json()
+        retry_after = payload.get("parameters", {}).get("retry_after")
+        if isinstance(retry_after, (int, float)) and retry_after >= 0:
+            return min(_MAX_RETRY_AFTER_SECONDS, float(retry_after))
+    except ValueError:
+        pass
+    return min(_MAX_RETRY_AFTER_SECONDS, max(0.0, default_delay))
+
+
+def send_telegram_message(
+    bot_token: str,
+    chat_id: str,
+    text: str,
+    *,
+    max_attempts: int = 3,
+    retry_delay_seconds: float = 1.0,
+) -> bool:
+    """Send message to Telegram channel/chat with retries on transient errors."""
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
     }
+    attempts = max(1, max_attempts)
 
-    try:
-        with httpx.Client(timeout=10.0) as client:
-            response = client.post(url, json=payload)
-            response.raise_for_status()
-        return True
-    except httpx.HTTPStatusError as exc:
-        details = exc.response.text.strip()
-        print(
-            "Помилка Telegram API "
-            f"для chat_id={chat_id}: status={exc.response.status_code}, body={details}"
-        )
-        return False
-    except httpx.HTTPError as exc:
-        print(f"Помилка Telegram API для chat_id={chat_id}: {exc}")
-        return False
+    with httpx.Client(timeout=10.0) as client:
+        for attempt in range(1, attempts + 1):
+            try:
+                response = client.post(url, json=payload)
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                status_code = exc.response.status_code
+                details = _sanitize_error_text(exc.response.text.strip(), bot_token)
+                is_transient = status_code == 429 or status_code >= 500
+                if is_transient and attempt < attempts:
+                    delay = (
+                        _parse_retry_after(exc.response, retry_delay_seconds * attempt)
+                        if status_code == 429
+                        else retry_delay_seconds * attempt
+                    )
+                    print(
+                        "Тимчасова помилка Telegram API "
+                        f"для chat_id={chat_id} (спроба {attempt}/{attempts}): "
+                        f"status={status_code}, body={details}. Повтор через {delay:.1f}с."
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+
+                print(
+                    "Помилка Telegram API "
+                    f"для chat_id={chat_id}: status={status_code}, body={details}"
+                )
+                return False
+            except httpx.HTTPError as exc:
+                safe_error = _sanitize_error_text(str(exc), bot_token)
+                if attempt < attempts:
+                    delay = retry_delay_seconds * attempt
+                    print(
+                        "Мережева помилка Telegram API "
+                        f"для chat_id={chat_id} (спроба {attempt}/{attempts}): "
+                        f"{type(exc).__name__}: {safe_error}. Повтор через {delay:.1f}с."
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+
+                print(
+                    f"Помилка Telegram API для chat_id={chat_id}: "
+                    f"{type(exc).__name__}: {safe_error}"
+                )
+                return False
+
+            try:
+                body = response.json()
+            except ValueError:
+                print(
+                    f"Помилка Telegram API для chat_id={chat_id}: "
+                    "некоректний JSON у відповіді Telegram."
+                )
+                return False
+
+            if isinstance(body, dict) and body.get("ok") is True:
+                return True
+
+            safe_body = _sanitize_error_text(response.text.strip(), bot_token)
+            print(
+                f"Помилка Telegram API для chat_id={chat_id}: "
+                f"ok!=true, body={safe_body}"
+            )
+            return False
+
+    return False
 
 
 def run_cycle(
@@ -83,17 +174,23 @@ def run_cycle(
             if comparison.state_updated:
                 state[target.id] = comparison.new_state
                 has_state_update = True
-                required_cycles = (
-                    config.offline_confirmation_cycles
-                    if comparison.current_status == "offline"
-                    else config.online_confirmation_cycles
-                )
                 pending_count = comparison.new_state.get("pending_count", 0)
-                print(
-                    f"[{target.id}] Кандидат на зміну: {status_ua} "
-                    f"({pending_count}/{required_cycles} циклів, "
-                    f"{probe.successful_attempts}/{probe.total_attempts} успішних перевірок)."
-                )
+                if pending_count > 0:
+                    required_cycles = (
+                        config.offline_confirmation_cycles
+                        if comparison.current_status == "offline"
+                        else config.online_confirmation_cycles
+                    )
+                    print(
+                        f"[{target.id}] Кандидат на зміну: {status_ua} "
+                        f"({pending_count}/{required_cycles} циклів, "
+                        f"{probe.successful_attempts}/{probe.total_attempts} успішних перевірок)."
+                    )
+                else:
+                    print(
+                        f"[{target.id}] Непідтверджену зміну скасовано, статус залишився {status_ua} "
+                        f"({probe.successful_attempts}/{probe.total_attempts} успішних перевірок)."
+                    )
             else:
                 print(
                     f"[{target.id}] Без змін: {status_ua} "
@@ -101,16 +198,21 @@ def run_cycle(
                 )
             continue
 
+        event_time = comparison.event_time or run_time
         message = format_ua_message(
             target_name=target.name,
             is_online=probe.is_online,
             duration_seconds=comparison.duration_seconds,
-            now=run_time,
+            now=event_time,
             timezone_name=config.timezone_name,
             include_target_name=config.include_target_name_in_message,
         )
         sent = send_telegram_message(config.telegram_bot_token, target.chat_id, message)
         if not sent:
+            print(
+                f"[{target.id}] Сповіщення не надіслано (chat_id={target.chat_id}); "
+                "попередній стан збережено до наступного циклу."
+            )
             continue
 
         state[target.id] = comparison.new_state

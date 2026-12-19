@@ -1,15 +1,15 @@
 # Active Context
 
 ## Поточний стан
-Проєкт у стабільному робочому стані: локальний режим перевірений, Modal Cron задеплоєний, повідомлення в Telegram надсилаються при зміні стану.
+Проєкт у стабільному робочому стані (`v0.2.0`): локальний режим перевірений (29/29 тестів), Modal Cron задеплоєний (`timeout=60`, `tzdata`), повідомлення в Telegram надсилаються при підтвердженій зміні стану з ретраями та маскуванням токена в логах.
 
 ## Ядро логіки
-- `src/lumenguard/logic.py`: TCP-перевірка, порівняння станів, форматування UA-повідомлень, JSON state helpers.
-- `src/lumenguard/config.py`: валідація runtime-конфігурації через Pydantic.
-- `src/lumenguard/runner.py`: оркестрація циклу, Telegram API, робота зі state.
+- `src/lumenguard/logic.py`: TCP-перевірка з раннім виходом (`probe_target`), порівняння станів із точним часом події (`pending_since`), HTML-безпечне форматування UA-повідомлень (з підтримкою днів для тривалих простоїв), JSON state helpers.
+- `src/lumenguard/config.py`: валідація runtime-конфігурації через Pydantic, включно з унікальністю `id` цілей.
+- `src/lumenguard/runner.py`: оркестрація циклу, Telegram API (`ok: true`, ретраї на `429`/`5xx`/мережу, маскування токена в логах), робота зі state.
 - `main.py`: локальний CLI-вхід (`--once` або безперервний цикл).
-- `modal_app.py`: Modal-вхід із `Cron`, `Dict`, `Secret`.
-- `tests/test_logic.py`, `tests/test_runner.py`: покриття логіки і оркестратора.
+- `modal_app.py`: Modal-вхід із `Cron`, `Dict`, `Secret`, `timeout=60`.
+- `tests/test_logic.py`, `tests/test_runner.py`: 29 unit-тестів для логіки, конфігу і оркестратора.
 
 ## Фактичний формат повідомлень
 - Онлайн:

@@ -23,6 +23,7 @@ DEFAULT_DEPENDENCIES = [
     "modal>=1.0,<2.0",
     "pydantic>=2.8,<3.0",
     "python-dotenv>=1.0,<2.0",
+    "tzdata>=2024.1",
 ]
 
 
@@ -56,6 +57,7 @@ state_dict = modal.Dict.from_name("lumenguard-state", create_if_missing=True)
     image=image,
     schedule=modal.Cron("*/5 * * * *"),
     secrets=[config_secret],
+    timeout=60,
 )
 def monitor_with_modal() -> None:
     """Modal cron entrypoint: every 5 minutes."""

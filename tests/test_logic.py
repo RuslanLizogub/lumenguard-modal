@@ -3,7 +3,14 @@ from __future__ import annotations
 import socket
 from datetime import datetime, timedelta, timezone
 
-from lumenguard.logic import check_ip, compare_states, format_ua_message, load_state, save_state
+from lumenguard.logic import (
+    check_ip,
+    compare_states,
+    format_ua_message,
+    load_state,
+    probe_target,
+    save_state,
+)
 
 
 class _DummySocket:
@@ -103,9 +110,11 @@ def test_compare_states_requires_two_cycles_to_confirm_offline() -> None:
 
     assert second.changed is True
     assert second.state_updated is True
+    assert second.duration_seconds == 3600
+    assert second.event_time == now
     assert second.new_state == {
         "status": "offline",
-        "changed_at": (now + timedelta(minutes=5)).isoformat(),
+        "changed_at": now.isoformat(),
     }
 
 
@@ -135,9 +144,11 @@ def test_compare_states_requires_two_cycles_to_confirm_online() -> None:
 
     assert second.changed is True
     assert second.state_updated is True
+    assert second.duration_seconds == 3600
+    assert second.event_time == now
     assert second.new_state == {
         "status": "online",
-        "changed_at": (now + timedelta(minutes=5)).isoformat(),
+        "changed_at": now.isoformat(),
     }
 
 
@@ -253,3 +264,68 @@ def test_save_and_load_state_roundtrip(tmp_path) -> None:
     loaded = load_state(state_path)
 
     assert loaded == state
+
+
+def test_probe_target_stops_early_on_first_success(monkeypatch) -> None:
+    calls = {"count": 0, "slept": 0}
+
+    def fake_check(host: str, port: int, timeout: float = 3.0):
+        calls["count"] += 1
+        return True, None
+
+    def fake_sleep(seconds: float) -> None:
+        calls["slept"] += 1
+
+    monkeypatch.setattr("lumenguard.logic.check_ip_once", fake_check)
+    monkeypatch.setattr("lumenguard.logic.time.sleep", fake_sleep)
+
+    result = probe_target("1.2.3.4", 443, attempts=3, delay_seconds=2.0)
+
+    assert result.is_online is True
+    assert result.successful_attempts == 1
+    assert result.total_attempts == 1
+    assert calls["count"] == 1
+    assert calls["slept"] == 0
+
+
+def test_probe_target_retries_on_failure_and_stops_when_attempt_succeeds(monkeypatch) -> None:
+    outcomes = iter([(False, "timeout"), (True, None), (True, None)])
+    sleeps: list[float] = []
+
+    monkeypatch.setattr("lumenguard.logic.check_ip_once", lambda *args, **kwargs: next(outcomes))
+    monkeypatch.setattr("lumenguard.logic.time.sleep", lambda seconds: sleeps.append(seconds))
+
+    result = probe_target("1.2.3.4", 443, attempts=3, delay_seconds=1.5)
+
+    assert result.is_online is True
+    assert result.successful_attempts == 1
+    assert result.total_attempts == 2
+    assert result.errors == ("timeout",)
+    assert sleeps == [1.5]
+
+
+def test_format_ua_message_escapes_html_in_target_name() -> None:
+    now = datetime(2026, 2, 10, 12, 30, tzinfo=timezone.utc)
+
+    message = format_ua_message(
+        target_name="Дім & <Офіс>",
+        is_online=True,
+        duration_seconds=600,
+        now=now,
+        include_target_name=True,
+    )
+
+    assert "🏠 Об'єкт: <b>Дім &amp; &lt;Офіс&gt;</b>" in message
+
+
+def test_format_ua_message_formats_days_for_long_durations() -> None:
+    now = datetime(2026, 2, 10, 12, 30, tzinfo=timezone.utc)
+
+    message = format_ua_message(
+        target_name="Квартира",
+        is_online=True,
+        duration_seconds=90060,
+        now=now,
+    )
+
+    assert "⏳ Світло було відсутнє <b>1 дн 1 год 1 хв</b>" in message

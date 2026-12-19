@@ -4,7 +4,7 @@ import json
 import os
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 
 class MonitorTarget(BaseModel):
@@ -27,6 +27,20 @@ class RuntimeConfig(BaseModel):
     include_target_name_in_message: bool = False
     state_path: str = Field(default="state.json", min_length=1)
     timezone_name: str = Field(default="Europe/Kyiv", min_length=1)
+
+    @field_validator("monitor_config")
+    @classmethod
+    def _validate_unique_target_ids(cls, targets: list[MonitorTarget]) -> list[MonitorTarget]:
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for target in targets:
+            if target.id in seen and target.id not in duplicates:
+                duplicates.append(target.id)
+            seen.add(target.id)
+        if duplicates:
+            joined = ", ".join(duplicates)
+            raise ValueError(f"Дублікати id у MONITOR_CONFIG: {joined}")
+        return targets
 
 
 def load_runtime_config() -> RuntimeConfig:
