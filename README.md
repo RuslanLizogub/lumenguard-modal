@@ -66,7 +66,7 @@ flowchart LR
     "name": "Квартира",
     "host": "1.2.3.4",
     "port": 80,
-    "chat_id": "@lumenguard_test_apartment"
+    "chat_id": "@your_channel_username"
   },
   {
     "id": "garage_real",

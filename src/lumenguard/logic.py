@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import socket
 import time
@@ -29,6 +30,7 @@ class StateComparison:
     previous_status: Status | None
     duration_seconds: int
     new_state: SavedState
+    event_time: datetime | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -62,25 +64,28 @@ def probe_target(
     attempts: int = 1,
     delay_seconds: float = 0.0,
 ) -> ProbeResult:
-    """Run multiple TCP checks to reduce transient false negatives."""
-    total_attempts = max(1, attempts)
+    """Run up to ``attempts`` TCP checks, stopping early on first success."""
+    max_attempts = max(1, attempts)
+    attempts_made = 0
     successful_attempts = 0
     errors: list[str] = []
 
-    for attempt_index in range(total_attempts):
+    for attempt_index in range(max_attempts):
+        attempts_made += 1
         is_online, error = check_ip_once(host, port, timeout=timeout)
         if is_online:
             successful_attempts += 1
+            break
         elif error:
             errors.append(error)
 
-        if attempt_index + 1 < total_attempts and delay_seconds > 0:
+        if attempt_index + 1 < max_attempts and delay_seconds > 0:
             time.sleep(delay_seconds)
 
     return ProbeResult(
         is_online=successful_attempts > 0,
         successful_attempts=successful_attempts,
-        total_attempts=total_attempts,
+        total_attempts=attempts_made,
         errors=tuple(errors),
     )
 
@@ -165,8 +170,14 @@ def compare_states(
     )
 
     if current_pending_count >= max(1, required_confirmations):
-        duration_seconds = max(0, int((current_time - previous_changed_at).total_seconds()))
-        new_state = {"status": current_status, "changed_at": current_iso}
+        event_time = _parse_iso_datetime(current_pending_since, fallback=current_time)
+        if event_time < previous_changed_at:
+            event_time = previous_changed_at
+        elif event_time > current_time:
+            event_time = current_time
+
+        duration_seconds = max(0, int((event_time - previous_changed_at).total_seconds()))
+        new_state = {"status": current_status, "changed_at": event_time.isoformat()}
         return StateComparison(
             changed=True,
             state_updated=True,
@@ -175,6 +186,7 @@ def compare_states(
             previous_status=previous_status,
             duration_seconds=duration_seconds,
             new_state=new_state,
+            event_time=event_time,
         )
 
     new_state = {
@@ -226,7 +238,8 @@ def format_ua_message(
         ]
 
     if include_target_name:
-        lines.insert(1, f"🏠 Об'єкт: <b>{target_name}</b>")
+        safe_target_name = html.escape(target_name, quote=False)
+        lines.insert(1, f"🏠 Об'єкт: <b>{safe_target_name}</b>")
 
     return "\n".join(lines)
 
@@ -322,7 +335,10 @@ def _has_pending_transition(state: SavedState) -> bool:
 
 def _format_duration_ua(total_seconds: int) -> str:
     total_minutes = max(0, int(total_seconds)) // 60
-    hours, minutes = divmod(total_minutes, 60)
+    total_hours, minutes = divmod(total_minutes, 60)
+    days, hours = divmod(total_hours, 24)
+    if days:
+        return f"{days} дн {hours} год {minutes} хв"
     if hours:
         return f"{hours} год {minutes} хв"
     return f"{minutes} хв"

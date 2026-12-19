@@ -13,7 +13,8 @@
 - Оновлено контракти інтеграцій у `docs/contracts`.
 - Оновлено `README.md`, `workflow.md`, `main_logic.md`.
 - Оновлено memory bank для актуального контексту.
-- Тести пройдено (`pytest`).
+- Тести пройдено (`pytest` — 29/29).
+- Реліз `v0.2.0`: посилено безпеку (маскування токена в логах, `html.escape`, очищено приклади в публічному репо), оптимізовано `probe_target`, додано `pending_since` для точного часу подій, ретраї Telegram API, `tzdata`, `timeout=60` та `CHANGELOG.md`.
 - Smoke-run у Modal пройдено (`modal run modal_app.py::monitor_with_modal`).
 
 ## Поточний статус
